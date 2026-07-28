@@ -267,11 +267,28 @@ workflow metagenomic {
     // out[2]: tuple(sim_type, sample_id, …reads…)   – reads per type per sample (grouped)
     // out[3]: tuple(sim_type, sample_id, [bam_paths]) – per-type BAM list per sample
     // out[4]: tuple(sample_id, bam)                 – all-types combined BAM per sample (for hybrid GSA)
+    // out[5]: tuple(sim_type, sample_id, counts_tsv) – per-genome read/base counts
     merged_bam_per_type_per_sample_ch = sample_wise_simulation.out[0]
     gsa_per_type_per_sample_ch        = sample_wise_simulation.out[1]
     reads_per_type_ch                 = sample_wise_simulation.out[2]
     bam_files_by_sample_per_type_ch   = sample_wise_simulation.out[3]
     combined_bam_per_sample_ch        = sample_wise_simulation.out[4]
+    read_counts_per_type_per_sample_ch = sample_wise_simulation.out[5]
+
+    // ---- taxonomic profile derived from the simulated reads ----
+    // buildTaxonomy above profiles the community design, i.e. what was requested. This
+    // profiles what the simulator actually delivered, per sample and per read type, which
+    // differs whenever realised coverage does (long reads on small genomes, simulators
+    // over- or under-shooting their target, genomes that received no reads at all).
+    if (params.containsKey('read_based_profile') && params.read_based_profile) {
+        // .first() turns these into value channels so each per-sample, per-type counts
+        // file can be combined with them, following the idiom in anonymization.nf.
+        genome_sizes_val_ch = write_genome_sizes(genome_location_file_ch).first()
+        read_based_taxonomy(read_counts_per_type_per_sample_ch
+            .combine(genome_sizes_val_ch)
+            .combine(metadata_ch.first())
+            .combine(ncbi_taxdump_file_ch.first()))
+    }
 
     // ---- Resolve hybrid types and BAMs ----
     // hybrid = true  → use all simulated types
@@ -792,6 +809,80 @@ process buildTaxonomy {
     ${scripts_dir}/build_ncbi_taxonomy.py names.dmp merged.dmp nodes.dmp ${number_of_samples} ${metadata_ch} "${contamination_csv}" ${distribution_files}
     mkdir --parents ${params.outdir}
     cp taxonomic_profile_*.txt ${params.outdir}
+    """
+}
+
+/*
+* Writes the size of every genome to internal/genome_sizes.tsv.
+* read_based_taxonomy divides sequenced bases by these to get depth; having the file in
+* the released output also lets a profile be recomputed without the source genomes.
+*/
+process write_genome_sizes {
+
+    conda 'python'
+
+    input:
+    path(genome_locations_file)
+
+    output:
+    path('genome_sizes.tsv')
+
+    script:
+    """
+    set -euo pipefail
+
+    python ${shared_scripts_dir}/genome_sizes.py \\
+        -genomes ${genome_locations_file} -projectDir ${projectDir} -out genome_sizes.tsv
+
+    mkdir --parents ${params.outdir}/internal
+    cp genome_sizes.tsv ${params.outdir}/internal/
+    """
+}
+
+/*
+* Builds a taxonomic profile from the reads that were actually simulated, for one
+* read type and one sample. Same format and same writer as buildTaxonomy – only the
+* abundances differ, being depth (bases / genome size) normalised over the sample.
+* Output: sample_<N>/profiles/<sim_type>/taxonomic_profile_<sim_type>.txt, plus a
+* per-genome table, plus a flat copy next to the community-design profiles.
+*/
+process read_based_taxonomy {
+
+    conda 'python'
+
+    input:
+    tuple val(sim_type), val(sample_id), path(counts_file), path(genome_sizes_file), path(metadata_file), path(dmp)
+
+    output:
+    tuple val(sim_type), val(sample_id), path(profile_file), path(detail_file)
+
+    script:
+    profile_file = "taxonomic_profile_${sim_type}.txt"
+    detail_file = "genome_profile_${sim_type}.tsv"
+    // Contamination ASVs are excluded and the remaining taxa renormalised, exactly as
+    // buildTaxonomy does for the community-design profile.
+    contamination_csv = (params.containsKey('contamination_asvs') && params.contamination_asvs) ? params.contamination_asvs.join(',') : ''
+    """
+    set -euo pipefail
+
+    tar -xf ${dmp}
+    [ -f **/names.dmp ] && mv **/names.dmp ./names.dmp
+    [ -f **/merged.dmp ] && mv **/merged.dmp ./merged.dmp
+    [ -f **/nodes.dmp ] && mv **/nodes.dmp ./nodes.dmp
+
+    python ${shared_scripts_dir}/read_based_profile.py \\
+        -counts ${counts_file} \\
+        -genome_sizes ${genome_sizes_file} \\
+        -metadata ${metadata_file} \\
+        -names names.dmp -merged merged.dmp -nodes nodes.dmp \\
+        -sample_id ${sample_id} \\
+        -contamination_asvs "${contamination_csv}" \\
+        -out ${profile_file} \\
+        -detail_out ${detail_file}
+
+    mkdir --parents ${params.outdir}/sample_${sample_id}/profiles/${sim_type}
+    cp ${profile_file} ${detail_file} ${params.outdir}/sample_${sample_id}/profiles/${sim_type}/
+    cp ${profile_file} ${params.outdir}/taxonomic_profile_${sim_type}_${sample_id}.txt
     """
 }
 

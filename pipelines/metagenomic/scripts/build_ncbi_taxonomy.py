@@ -63,6 +63,20 @@ def read_merged_file(file_path_ncbi_merged):
             TAXID_OLD_TO_TAXID_NEW[old_taxid.strip()] = new_taxid.strip()
 
 
+def load_taxonomy(file_path_ncbi_names, file_path_ncbi_merged, file_path_ncbi_nodes):
+    """Populate the module-level taxonomy tables.
+
+    The three loaders have to run in this order (build_ncbi_taxonomy first, so
+    IS_LEGACY is known before names are injected). Importing this module and
+    calling load_taxonomy() is the supported way to reuse the profile writer –
+    see read_based_profile.py, which feeds stream_taxonomic_profile() abundances
+    derived from simulated reads instead of from the community design.
+    """
+    build_ncbi_taxonomy(file_path_ncbi_nodes)
+    read_names_file(file_path_ncbi_names)
+    read_merged_file(file_path_ncbi_merged)
+
+
 def is_contamination_genome(genome_id, contamination_asvs):
     """A genome_id is contamination if it equals a listed ASV or is one of its strains
     '<asv>.<n>'. The trailing '.' prevents 'hASV1' from matching 'hASV10'. Mirrors the
@@ -124,7 +138,8 @@ def write_taxonomic_profile(community_abundance, stream_output, sample_id, metad
     stream_taxonomic_profile(stream_output, genome_abundance, sample_id, metadata_file_path)
 
 
-def stream_taxonomic_profile(stream_output, genome_id_to_percent, sample_id, metadata_file_path):
+def stream_taxonomic_profile(stream_output, genome_id_to_percent, sample_id, metadata_file_path,
+                             include_zero_abundance=True):
     """
     Stream a taxonomic profile by list of percentages by genome id
 
@@ -134,6 +149,12 @@ def stream_taxonomic_profile(stream_output, genome_id_to_percent, sample_id, met
     @type genome_id_to_percent: dict[str|unicode, float]
     @param sample_id: The sample ID of this taxonomy profile.
     @type output_stream: str
+    @param include_zero_abundance: Emit genomes with zero abundance as 0.0000 rows.
+        Keep this True for the community-design profile, where every genome of the
+        design is reported. A profile derived from reads sets it False, so only
+        genomes that actually received reads appear. Strain ids are assigned before
+        the filter, so they stay identical either way.
+    @type include_zero_abundance: bool
     """
 
     strain_id_to_genome_id = {}
@@ -183,6 +204,15 @@ def stream_taxonomic_profile(stream_output, genome_id_to_percent, sample_id, met
 
     genome_id_to_lineage = get_genome_id_to_lineage(genome_id_to_percent.keys(), genome_id_to_ncbi_id,
                                                     strain_id_to_genome_id, genome_id_to_strain_id, genome_id_is_plasmid)
+
+    # Assign strain ids over every genome first: the <taxid>.<index> counter runs over
+    # the genomes in community order, so dropping the unobserved ones beforehand would
+    # renumber the rest and break agreement with taxonomic_profile_<N>.txt.
+    if not include_zero_abundance:
+        genome_id_to_lineage = {
+            genome_id: lineage for genome_id, lineage in genome_id_to_lineage.items()
+            if genome_id_to_percent.get(genome_id, 0.0) > 0.0
+        }
 
     percent_by_rank_by_taxid = get_percent_by_rank_by_taxid(genome_id_to_lineage, genome_id_to_percent, genome_id_is_plasmid)
 
@@ -580,8 +610,6 @@ if __name__ == "__main__":
     contamination_asvs = [a for a in sys.argv[6].split(',') if a]
     list_of_file_paths_distribution = [sys.argv[7 + i] for i in range(sample_size)]
 
-    build_ncbi_taxonomy(file_path_ncbi_nodes)
-    read_names_file(file_path_ncbi_names)
-    read_merged_file(file_path_ncbi_merged)
+    load_taxonomy(file_path_ncbi_names, file_path_ncbi_merged, file_path_ncbi_nodes)
 
     write_taxonomic_profile_from_abundance_files(list_of_file_paths_distribution, metadata_file_path, contamination_asvs)
