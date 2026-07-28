@@ -131,7 +131,14 @@ process simulate_reads_fasta_nanosim3 {
     **/
 
     """
-    simulator.py genome -x ${coverage} -rg ${fasta_file} -o sample${sample_id}_${genome_id}_nanosim3 -c ${profile} --seed ${used_seed} -dna_type linear -min ${params.nanosim3.min_read_length} -max ${safe_max}
+    # NanoSim rewrites every reference name to <name>.split('.')[0] with '_' -> '-', which
+    # is not injective: sequences sharing that prefix (e.g. the circular permutations
+    # ASV35.5__plasmid0__... and ASV35.9__plasmid0__..., both -> 'ASV35') overwrite each
+    # other in its seq_dict, so reads get drawn from the last one only, and CAMISIM cannot
+    # trace a read back to its sequence. Simulating from collision-free names makes that
+    # rewriting a no-op; sam_from_reads.py restores the real sequence ids afterwards.
+    python ${shared_scripts_dir}/nanosim_names.py ${fasta_file} camisim_nanosim_reference.fa -map camisim_nanosim_reference_names.tsv
+    simulator.py genome -x ${coverage} -rg camisim_nanosim_reference.fa -o sample${sample_id}_${genome_id}_nanosim3 -c ${profile} --seed ${used_seed} -dna_type linear -min ${params.nanosim3.min_read_length} -max ${safe_max}
     """
 }
 
@@ -178,7 +185,10 @@ process simulate_reads_fastq_nanosim3 {
     **/
 
     """
-    simulator.py genome -x ${coverage} -rg ${fasta_file} -o sample${sample_id}_${genome_id}_nanosim3 -c ${profile} --seed ${used_seed} -dna_type linear --fastq -t ${threads} -min ${params.nanosim3.min_read_length} -max ${safe_max}
+    # See simulate_reads_fasta_nanosim3: NanoSim's reference-name rewriting is lossy, so it
+    # is fed collision-free names and the real sequence ids are restored downstream.
+    python ${shared_scripts_dir}/nanosim_names.py ${fasta_file} camisim_nanosim_reference.fa -map camisim_nanosim_reference_names.tsv
+    simulator.py genome -x ${coverage} -rg camisim_nanosim_reference.fa -o sample${sample_id}_${genome_id}_nanosim3 -c ${profile} --seed ${used_seed} -dna_type linear --fastq -t ${threads} -min ${params.nanosim3.min_read_length} -max ${safe_max}
     mkdir --parents ${params.outdir}/sample_${sample_id}/reads/fastq/nanosim3/
     for file in *_aligned_reads.fastq; do pigz -p ${threads} -k "\$file"; done
     cp *_aligned_reads.fastq.gz ${params.outdir}/sample_${sample_id}/reads/fastq/nanosim3/
