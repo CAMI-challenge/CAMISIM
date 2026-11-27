@@ -232,7 +232,18 @@ class GoldStandardFileFormat():
                     if(metatranscriptomic):
                         seq_without_index = key.rsplit("-", 1)[0]
                     else:
-                        seq_without_index = key.split("-")[0]
+                        # The only live producer of this file is
+                        # read_start_positions_from_dir_of_bam, which writes
+                        # `awk '{print $3 "\t" $4}'` over a BAM -- $3 is RNAME,
+                        # the reference SEQUENCE name, already without any read
+                        # index.  Splitting it on "-" and keeping the first
+                        # field therefore corrupts every sequence name that
+                        # contains a hyphen ('ABC-12-34.contig5' -> 'ABC'),
+                        # and gs_contig_mapping then raises KeyError for those
+                        # contigs.  For a name without a hyphen, split("-")[0]
+                        # returns the name unchanged, so this is a no-op for
+                        # every such genome.
+                        seq_without_index = key
 
                 if seq_without_index not in dict_original_seq_pos:
                     dict_original_seq_pos[seq_without_index] = []
