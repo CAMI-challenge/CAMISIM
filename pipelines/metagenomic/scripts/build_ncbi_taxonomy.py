@@ -263,12 +263,15 @@ def stream_tp_rows(stream_output, percent_by_rank_by_taxid, strain_id_to_genome_
                     continue
 
                 is_strain = '.' in taxid
-                if is_strain:
-                    base_taxid = taxid.split('.')[0]
+                base_taxid = taxid.split('.')[0] if is_strain else taxid
+                # A strain row names its genome whether its id was synthesised
+                # ("<taxid>.<n>") or is the genome's own strain-rank taxid (no '.').
+                # Only the first kind used to be looked up, so genomes whose NCBI
+                # taxid is a named strain were printed without a genome id.
+                if is_strain or rank == "strain":
                     genome_id = strain_id_to_genome_id.get(taxid, "")
                     otu = genome_id_to_otu.get(genome_id, "")
                 else:
-                    base_taxid = taxid
                     genome_id = ""
                     otu = ""
 
@@ -467,6 +470,24 @@ def get_genome_id_to_lineage(list_of_genome_id, genome_id_to_taxid, strain_id_to
             genome_id_to_strain_id[genome_id] = strain_id
             strain_id_to_genome_id[strain_id] = genome_id
             lineage[-1] = strain_id
+        else:
+            # The genome's own taxid is already a strain-rank taxon, so that taxid
+            # is its strain id.  Record which genome it belongs to, as for a
+            # synthetic id above, or its profile row would carry no
+            # _CAMI_genomeID / _CAMI_OTU.  If another genome already holds this
+            # strain taxid, mint "<taxid>.<n>" instead: rows are keyed by strain
+            # id, so the two genomes would otherwise be merged into one row.
+            strain_id = lineage[-1]
+            owner = strain_id_to_genome_id.get(strain_id)
+            if owner is not None and owner != genome_id:
+                strains_by_taxid[strain_id] = strains_by_taxid.get(strain_id, 0) + 1
+                strain_id = "{}.{}".format(lineage[-1], strains_by_taxid[lineage[-1]])
+                while strain_id in strain_id_to_genome_id:
+                    strains_by_taxid[lineage[-1]] += 1
+                    strain_id = "{}.{}".format(lineage[-1], strains_by_taxid[lineage[-1]])
+                lineage[-1] = strain_id
+            genome_id_to_strain_id[genome_id] = strain_id
+            strain_id_to_genome_id[strain_id] = genome_id
 
         genome_id_to_lineage[genome_id] = lineage
     return genome_id_to_lineage

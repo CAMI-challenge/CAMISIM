@@ -264,7 +264,8 @@ def test_profile_keeps_genomes_without_a_strain_node():
         check(strains.get("ASV2") == "1590.2", "ASV2 should get 1590.2, got {}".format(strains.get("ASV2")))
         real = [r for r in profile_rows(profile).get("strain", []) if r[0] == "1590999"]
         check(real, "the genome with a real strain taxid should get a strain row")
-        check(real and real[0][5] == "", "a real strain taxid carries no _CAMI_genomeID, like CAMISIM")
+        check(real and real[0][5] == "ASV3" and real[0][6] == "1590999",
+              "a real strain taxid row names its genome and OTU, got {}".format(real[0][5:7] if real else None))
     finally:
         shutil.rmtree(workdir)
 
