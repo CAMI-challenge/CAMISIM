@@ -167,6 +167,19 @@ workflow sample_wise_simulation {
         get_fastq_for_sample_paired_end_typed(paired_end_reads_to_write_ch.groupTuple(by: [0, 1]))
         get_fastq_for_sample_single_end_typed(single_end_reads_to_write_ch.groupTuple(by: [0, 1]))
 
+        // Per-genome read/base counts feeding the read-derived taxonomic profile. Counting
+        // the per-genome files avoids re-reading the anonymized sample FASTQ and needs no
+        // read-to-genome join at all. Contamination genomes are counted here; the profile
+        // drops them, exactly as the community-design profile does.
+        read_counts_per_type_per_sample_ch = Channel.empty()
+        if (params.containsKey('read_based_profile') && params.read_based_profile) {
+            counts_input_ch = single_end_reads_to_write_ch.groupTuple(by: [0, 1])
+                .map { read_type, sid, reads -> tuple(read_type, sid, reads.flatten()) }
+                .mix(paired_end_reads_to_write_ch.groupTuple(by: [0, 1])
+                    .map { read_type, sid, first, second -> tuple(read_type, sid, (first + second).flatten()) })
+            read_counts_per_type_per_sample_ch = count_reads_per_genome_typed(counts_input_ch)
+        }
+
         // ---- per-type: generate GSA per genome, then merge to per-type per-sample GSA ----
         // strip sim_type from the BAM tuples for generate_gold_standard_assembly (unchanged process signature)
         typed_bam_for_gsa_ch = all_type_bam_ch.map { read_type, sid, gid, bam, ref -> tuple(read_type, sid, gid, bam, ref) }
@@ -194,6 +207,7 @@ workflow sample_wise_simulation {
     emit: reads_per_type_grouped_ch                // [2]: tuple(read_type, sample_id, …reads…)
     emit: bam_files_by_sample_per_type_ch          // [3]: tuple(read_type, sample_id, [bam_paths])
     emit: combined_bam_per_sample_ch               // [4]: tuple(sample_id, bam) – all types combined
+    emit: read_counts_per_type_per_sample_ch       // [5]: tuple(read_type, sample_id, counts_tsv); empty unless params.read_based_profile
 }
 
 /*
@@ -474,6 +488,35 @@ process remove_spaces_from_reference_genome {
 * Writes all fastq files (single-end) for one type+sample into one file.
 * sim_type is embedded in the output filename to avoid collisions.
 */
+/*
+* Counts reads and sequenced bases per genome for one type+sample, from the staged
+* per-genome read files. CAMISIM names them sample<N>_<genome_id>_<sim_type>..., so
+* -simulator recovers the genome id without a per-simulator suffix table.
+* Output: read_counts_<sim_type>_sample<N>.tsv, also copied next to the profile.
+*/
+process count_reads_per_genome_typed {
+
+    conda 'conda-forge::python=3.11 conda-forge::pigz'
+
+    input:
+    tuple val(sim_type), val(sample_id), path(read_files)
+
+    output:
+    tuple val(sim_type), val(sample_id), path(counts_file)
+
+    script:
+    counts_file = "read_counts_${sim_type}_sample${sample_id}.tsv"
+    """
+    set -euo pipefail
+
+    python ${shared_scripts_dir}/count_reads_per_genome.py \\
+        -read_dir . -prefix sample${sample_id}_ -simulator ${sim_type} -out ${counts_file}
+
+    mkdir --parents ${params.outdir}/sample_${sample_id}/profiles/${sim_type}/
+    cp ${counts_file} ${params.outdir}/sample_${sample_id}/profiles/${sim_type}/
+    """
+}
+
 process get_fastq_for_sample_single_end_typed {
 
     conda 'conda-forge::pigz'

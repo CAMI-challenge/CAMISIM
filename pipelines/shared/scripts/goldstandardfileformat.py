@@ -11,6 +11,8 @@ import io
 from Bio import SeqIO
 import bisect
 
+from nanosim_names import AmbiguousNanosimName, build_reverse_map
+
 
 class GoldStandardFileFormat():
 
@@ -49,7 +51,7 @@ class GoldStandardFileFormat():
     # genome location
     # ###############
 
-    def get_dict_sequence_to_genome_id(self, file_path_genome_locations, project_dir, set_of_genome_id=None, nanosim_real_fastq=False, metatranscriptomic=False):
+    def get_dict_sequence_to_genome_id(self, file_path_genome_locations, project_dir, set_of_genome_id=None, nanosim_real_fastq=False, metatranscriptomic=False, allow_ambiguous_nanosim_names=False):
         """
             Get a map, sequence id to genome id from an abundance file.
 
@@ -72,7 +74,8 @@ class GoldStandardFileFormat():
             assert set(unique_id_to_genome_file_path.keys()).issuperset(set_of_genome_id)
 
         sequence_id_to_genome_id = {}
-        for genome_id in set_of_genome_id:
+        # sorted() so that the mapping does not depend on set iteration order
+        for genome_id in sorted(set_of_genome_id):
             file_path_genome = unique_id_to_genome_file_path[genome_id]
             #assert self.validate_file(file_path_genome)
 
@@ -80,14 +83,21 @@ class GoldStandardFileFormat():
                 file_path_genome = os.path.join(project_dir,file_path_genome)
 
             for seq_record in SeqIO.parse(file_path_genome, "fasta"):
-
-                # If fastq files are generated directly with nanosim, the sequence id does not contain the version of the sequence record anymore.
-                # To still be able to print the version of the sequence record to the read mapping file, we create a dict here, that holds
-                # the sequence id without the version as key and the whole id as value to be accessed later on.
-                if(nanosim_real_fastq):
-                    self.fixed_name[seq_record.id.split('.',1)[0].replace("_","-")] = seq_record.id
-
                 sequence_id_to_genome_id[seq_record.id] = genome_id
+
+        # When nanosim writes fastq directly, reads carry the reference name as nanosim
+        # rewrote it, not the full sequence id. Build the inverse map once, over all
+        # genomes, so a read can be traced back to its sequence and hence its genome.
+        # It understands both the collision-free names written by nanosim_names and the
+        # lossy legacy names of earlier runs; a legacy name shared by several genomes only
+        # fails if a read actually resolves through it.
+        if nanosim_real_fastq:
+            self.fixed_name = build_reverse_map(
+                sequence_id_to_genome_id.keys(),
+                sequence_id_to_genome_id=sequence_id_to_genome_id,
+                allow_ambiguous=allow_ambiguous_nanosim_names,
+                warn=lambda message: sys.stderr.write(message + "\n"),
+            )
 
         return sequence_id_to_genome_id
 
@@ -222,7 +232,18 @@ class GoldStandardFileFormat():
                     if(metatranscriptomic):
                         seq_without_index = key.rsplit("-", 1)[0]
                     else:
-                        seq_without_index = key.split("-")[0]
+                        # The only live producer of this file is
+                        # read_start_positions_from_dir_of_bam, which writes
+                        # `awk '{print $3 "\t" $4}'` over a BAM -- $3 is RNAME,
+                        # the reference SEQUENCE name, already without any read
+                        # index.  Splitting it on "-" and keeping the first
+                        # field therefore corrupts every sequence name that
+                        # contains a hyphen ('ABC-12-34.contig5' -> 'ABC'),
+                        # and gs_contig_mapping then raises KeyError for those
+                        # contigs.  For a name without a hyphen, split("-")[0]
+                        # returns the name unchanged, so this is a no-op for
+                        # every such genome.
+                        seq_without_index = key
 
                 if seq_without_index not in dict_original_seq_pos:
                     dict_original_seq_pos[seq_without_index] = []
@@ -484,7 +505,7 @@ class GoldStandardFileFormat():
             stream_output, dict_sequence_name_to_anonymous, dict_original_seq_pos,
             dict_sequence_to_genome_id, dict_genome_id_to_tax_id, metatranscriptomic=metatranscriptomic)
 
-    def gs_read_mapping(self, file_path_genome_locations, file_path_metadata, file_path_id_map, stream_output, project_dir, nanosim_real_fastq, simulator, metatranscriptomic, contamination_asvs=None):
+    def gs_read_mapping(self, file_path_genome_locations, file_path_metadata, file_path_id_map, stream_output, project_dir, nanosim_real_fastq, simulator, metatranscriptomic, contamination_asvs=None, allow_ambiguous_nanosim_names=False):
         """
             Write the gold standard for every read
 
@@ -502,7 +523,10 @@ class GoldStandardFileFormat():
             @return: Nothing
             @rtype: None
         """
-        dict_sequence_to_genome_id = self.get_dict_sequence_to_genome_id(file_path_genome_locations, project_dir, nanosim_real_fastq=nanosim_real_fastq, metatranscriptomic=metatranscriptomic)
+        dict_sequence_to_genome_id = self.get_dict_sequence_to_genome_id(
+            file_path_genome_locations, project_dir, nanosim_real_fastq=nanosim_real_fastq,
+            metatranscriptomic=metatranscriptomic,
+            allow_ambiguous_nanosim_names=allow_ambiguous_nanosim_names)
         dict_genome_id_to_tax_id = self.get_dict_genome_id_to_tax_id(file_path_metadata)
         dict_anonymous_to_read_id = self.get_dict_anonymous_to_original_id(file_path_id_map)
         self.write_gs_read_mapping(
@@ -781,6 +805,13 @@ if __name__ == "__main__":
 		help="comma-separated ASV ids whose reads are excluded from the read mapping (still present in the FASTQ)",
 		action='store',
 		default="")
+    parser.add_argument(
+		"-allow_ambiguous_nanosim_names",
+		help="keep the pre-fix behaviour when a nanosim reference name is shared by several "
+		     "genomes: attribute all their reads to one genome instead of failing. Only "
+		     "affects runs simulated before the collision-free naming fix.",
+		action="store_true",
+		default=False)
     options = parser.parse_args()
 
     input_file_stream = options.input
@@ -804,4 +835,8 @@ if __name__ == "__main__":
         list_file_paths_read_positions = [options.read_positions]
         goldStandardFileFormat.binning_per_sample(file_path_genome_locations, file_path_metadata, list_file_paths_read_positions, project_dir, stream_output, input_file_stream, nanosim_real_fastq, simulator)
     else:
-        goldStandardFileFormat.gs_read_mapping(file_path_genome_locations, file_path_metadata, input_file_stream, stream_output, project_dir, nanosim_real_fastq, simulator, metatranscriptomic, contamination_asvs)
+        try:
+            goldStandardFileFormat.gs_read_mapping(file_path_genome_locations, file_path_metadata, input_file_stream, stream_output, project_dir, nanosim_real_fastq, simulator, metatranscriptomic, contamination_asvs, allow_ambiguous_nanosim_names=options.allow_ambiguous_nanosim_names)
+        except AmbiguousNanosimName as error:
+            sys.stderr.write("ERROR: {}\n".format(error))
+            sys.exit(1)

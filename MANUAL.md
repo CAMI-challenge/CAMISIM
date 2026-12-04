@@ -278,7 +278,10 @@ Triggered when `biom_profile` is set (`metagenomic.nf:100-109`, subworkflow
 * `download_NCBI_taxdump` runs only if `ncbi_taxdump_file` is empty (default points to the
   bundled `tools/ncbi-taxonomy_20170222.tar.gz`).
 * `buildTaxonomy` → `build_ncbi_taxonomy.py` produces one CAMI‑format
-  `taxonomic_profile_<i>.txt` per sample (`metagenomic.nf:540-562`).
+  `taxonomic_profile_<i>.txt` per sample (`metagenomic.nf:540-562`). This profiles the
+  community **design**, i.e. the abundances CAMISIM was asked for.
+* With `read_based_profile = true` CAMISIM additionally profiles what the simulator
+  actually **produced** — see §5.9.
 * `cleanup_and_filter_sequences` (`metagenomic.nf:713-747`) uniquifies/filters every input
   sequence id, copies the cleaned FASTAs to `source_genomes/`, and writes the **final**
   `internal/genome_locations.tsv`. It runs for `all` and `reads_simulate` (not for
@@ -375,6 +378,81 @@ The merged‑GSA seed block is generated **last**, so adding `merged_gsa_combina
 existing run does **not** change any earlier seed — it only appends new ones (relevant for
 `-resume`). Because seeds feed downstream processes as *parsed values* (not as file inputs),
 re‑running `get_seed` with identical content does not invalidate cached read‑simulation tasks.
+
+### 5.9 Read‑derived taxonomic profile (`read_based_profile`)
+
+`taxonomic_profile_<i>.txt` reports the community **design**. Set
+`params.read_based_profile = true` to additionally profile what the simulator actually
+**produced**, per sample and per read type. The two differ whenever realised coverage
+does: long reads on small genomes, simulators over‑ or under‑shooting their target
+coverage, genomes that end up with no reads at all.
+
+| step | script | what it does |
+|---|---|---|
+| `write_genome_sizes` | `genome_sizes.py` | writes `internal/genome_sizes.tsv` |
+| `count_reads_per_genome_typed` | `count_reads_per_genome.py` | reads and **bases** per genome, from the per‑genome read files of that type+sample |
+| `read_based_taxonomy` | `read_based_profile.py` | depth → normalise → `build_ncbi_taxonomy.stream_taxonomic_profile` |
+
+Abundance is `depth = bases / genome_size`, normalised over the sample. Depth is
+proportional to genome copy number, the unit a CAMISIM profile reports. Bases are summed
+from the reads themselves, never as `count × nominal length`: NanoSim read lengths span
+orders of magnitude and their distribution differs per genome.
+
+> The tables under `distributions/` are **not** in profile units — CAMISIM stores them as
+> `copies × genome_size`, i.e. relative *sequence* abundance. Dividing them by genome size
+> reproduces `taxonomic_profile_<i>.txt`.
+
+The profile itself is written by `build_ncbi_taxonomy.stream_taxonomic_profile`, so the
+rank tracks, the `<taxid>.<index>` strain naming, `_CAMI_genomeID` / `_CAMI_OTU` / `HOST`
+and the row ordering are identical to the design profile by construction. Genomes are fed
+to the writer in metadata order **including those without reads**, so the strain counter
+runs exactly as it does for the design profile; `include_zero_abundance` (off here) then
+decides whether the unobserved ones are printed. Contamination ASVs are dropped before
+normalising, as in `write_taxonomic_profile`.
+
+Outputs:
+
+```
+sample_<N>/profiles/<sim_type>/taxonomic_profile_<sim_type>.txt   CAMI format
+sample_<N>/profiles/<sim_type>/genome_profile_<sim_type>.tsv      per genome: reads, bases, depth, %
+sample_<N>/profiles/<sim_type>/read_counts_<sim_type>_sample<N>.tsv
+taxonomic_profile_<sim_type>_<N>.txt                              flat copy, beside the design profiles
+```
+
+All three scripts also run standalone on an existing output directory, which is the way
+to add profiles to a dataset that was simulated before this option existed.
+
+### 5.10 Repairing a pre‑fix nanosim3 read mapping
+
+Datasets simulated before the collision‑free NanoSim naming (see
+`nanosim_names.py`) have reads mis‑attributed in `reads_mapping_nanosim3.tsv.gz`:
+sequences sharing a prefix up to the first `.` collapsed onto one entry of the inverse
+map, so every read of such a group was credited to a single genome. The reads are fine and
+the GSA is unaffected — it resolves genomes from the full, untruncated contig name — but
+the `genome_id`, `tax_id` and `read_id` columns of the read mapping are wrong.
+
+`repair_nanosim_read_mapping.py` rebuilds those three columns from the per‑genome FASTQ
+files under `<sample>/reads/fastq/<simulator>/`, which say unambiguously which genome each
+read came from. Every input is opened read‑only and nothing is written in place:
+
+```bash
+python pipelines/shared/scripts/repair_nanosim_read_mapping.py \
+    -genomes internal/genome_locations.tsv -metadata internal/metadata.tsv \
+    -mapping sample_0/reads/nanosim3/reads_mapping_nanosim3.tsv.gz \
+    -read_dir sample_0/reads/fastq/nanosim3 -prefix sample0_ \
+    -suffix _nanosim3_aligned_reads.fastq.gz \
+    -anonymous_reads sample_0/reads/nanosim3/anonymous_reads_nanosim3.fq.gz \
+    -out repaired/reads_mapping_nanosim3.tsv -report repaired/repair_report_0.tsv
+```
+
+A colliding group with only one genome that received reads needs no read‑level work;
+otherwise reads are matched by sequence against the group members' per‑genome FASTQs.
+`-anonymous_reads` is only required in the second case. Afterwards every genome's row count
+is checked against its per‑genome FASTQ read count, and the report lists what moved.
+
+This does **not** undo the other half of the problem: NanoSim also drew all of a colliding
+genome's reads from a single one of its sequences. Only re‑simulating on the fixed naming
+fixes that.
 
 ---
 

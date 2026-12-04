@@ -5,6 +5,8 @@ import re
 from Bio import SeqIO
 import argparse
 
+from nanosim_names import build_reverse_map
+
 
 def edit_fastq_transcriptome(read_id_to_seq_id_dict, aligned_reads_path, unaligned_reads_path):
     file_path = os.path.basename(aligned_reads_path).split("_",1)[1]
@@ -137,7 +139,10 @@ def get_cigars_nanosim(error_profile):
 def write_sam_from_fasta(read_file, id_to_cigar_map, reference_path, orig_prefix, write_header_flag, stdout=False):
 
     references = SeqIO.to_dict(SeqIO.parse(reference_path, "fasta"))
-    fixed_names = {x.split('.',1)[0].replace("_","-"):x for x in references}
+    # Maps NanoSim's rewritten reference names back to the real sequence ids.
+    # Handles both the collision-free names written by nanosim_names and the
+    # lossy legacy names of runs simulated before that fix.
+    fixed_names = build_reverse_map(references)
 
     sam_file = os.path.join(orig_prefix) + ".sam"
 
@@ -215,7 +220,10 @@ def write_sam_from_fasta(read_file, id_to_cigar_map, reference_path, orig_prefix
 def write_sam(read_file, id_to_cigar_map, reference_path, orig_prefix, write_header_flag, stdout=False):
 
     references = SeqIO.to_dict(SeqIO.parse(reference_path, "fasta"))
-    fixed_names = {x.split('.',1)[0].replace("_","-"):x for x in references}
+    # Maps NanoSim's rewritten reference names back to the real sequence ids.
+    # Handles both the collision-free names written by nanosim_names and the
+    # lossy legacy names of runs simulated before that fix.
+    fixed_names = build_reverse_map(references)
     sam_file = os.path.join(orig_prefix) + ".sam"
 
     if write_header_flag:
@@ -319,7 +327,10 @@ def get_cigar_length(cigar):
 # This function converts the fasta files simulated with nanosim to fastq
 def convert_fasta(read_file, reference_path):
     references = SeqIO.to_dict(SeqIO.parse(reference_path, "fasta"))
-    fixed_names = {x.split('.',1)[0].replace("_","-"):x for x in references}
+    # Maps NanoSim's rewritten reference names back to the real sequence ids.
+    # Handles both the collision-free names written by nanosim_names and the
+    # lossy legacy names of runs simulated before that fix.
+    fixed_names = build_reverse_map(references)
     out_name = read_file.rsplit("_",2)[0] + ".fq" # /path/to/genomeid_reads.fasta
     records = SeqIO.parse(read_file, "fasta")
     with open(out_name, 'a+') as fastq:
